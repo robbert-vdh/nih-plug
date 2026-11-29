@@ -878,7 +878,10 @@ impl CpalMidir {
 
                 midi_input_events.clear();
                 if let Some(input_event_rb_consumer) = &mut input_event_rb_consumer {
-                    if let Ok(event) = input_event_rb_consumer.pop() {
+                    // Every event since the last callback, not one per callback: a chord or a CC
+                    // sweep was spread over buffers (BillyDM/nih-plug 79750101). Same capacity as
+                    // the ring buffer, so this doesn't allocate.
+                    while let Ok(event) = input_event_rb_consumer.pop() {
                         midi_input_events.push(event);
                     }
                 }

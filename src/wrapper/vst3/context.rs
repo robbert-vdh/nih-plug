@@ -116,6 +116,57 @@ impl<P: Vst3Plugin> ProcessContext<P> for WrapperProcessContext<'_, P> {
     fn set_current_voice_capacity(&self, _capacity: u32) {
         // This is only supported by CLAP
     }
+
+    unsafe fn raw_begin_set_parameter(&self, param: ParamPtr) {
+        match self.inner.param_ptr_to_hash.get(&param) {
+            Some(hash) => {
+                // The component handler must only be called from the main thread; strict hosts
+                // (Cubase) drop calls made from the audio thread, so route through the task queue
+                let task_posted = self.inner.schedule_gui(Task::BeginParamEdit(*hash));
+                nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
+            }
+            None => nih_debug_assert_failure!("Unknown parameter: {:?}", param),
+        }
+    }
+
+    unsafe fn raw_set_parameter_normalized(&self, param: ParamPtr, normalized: f32) {
+        match self.inner.param_ptr_to_hash.get(&param) {
+            Some(hash) => {
+                // Apply the value immediately: we're already on the audio thread, and the CLAP
+                // wrapper likewise applies plugin-generated changes within the same process
+                // block. This also schedules the editor notification (ParameterValueChanged).
+                self.inner.set_normalized_value_by_hash(
+                    *hash,
+                    normalized,
+                    self.inner
+                        .current_buffer_config
+                        .load()
+                        .map(|c| c.sample_rate),
+                );
+
+                // Notify the host from the main thread so it can record automation
+                let task_posted = self
+                    .inner
+                    .schedule_gui(Task::PerformParamEdit(*hash, normalized as f64));
+                nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
+            }
+            None => nih_debug_assert_failure!("Unknown parameter: {:?}", param),
+        }
+    }
+
+    unsafe fn raw_end_set_parameter(&self, param: ParamPtr) {
+        match self.inner.param_ptr_to_hash.get(&param) {
+            Some(hash) => {
+                let task_posted = self.inner.schedule_gui(Task::EndParamEdit(*hash));
+                nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
+            }
+            None => nih_debug_assert_failure!("Unknown parameter: {:?}", param),
+        }
+    }
+
+    fn notify_param_values_changed(&self) {
+        self.inner.notify_host_param_values_changed();
+    }
 }
 
 impl<P: Vst3Plugin> GuiContext for WrapperGuiContext<P> {
@@ -161,14 +212,20 @@ impl<P: Vst3Plugin> GuiContext for WrapperGuiContext<P> {
         match &*self.inner.component_handler.borrow() {
             Some(handler) => match self.inner.param_ptr_to_hash.get(&param) {
                 Some(hash) => {
-                    // Only update the parameters manually if the host is not processing audio. If
-                    // the plugin is currently processing audio, the host will pass this change back
-                    // to the plugin in the audio callback. This also prevents the values from
-                    // changing in the middle of the process callback, which would be unsound.
-                    // FIXME: So this doesn't work for REAPER, because they just silently stop
-                    //        processing audio when you bypass the plugin. Great. We can add a time
-                    //        based heuristic to work around this in the meantime.
-                    if !self.inner.is_processing.load(Ordering::SeqCst) {
+                    // Only update the parameters directly if the host is not processing audio.
+                    // Otherwise the value must not change in the middle of a process call, so the
+                    // edit is held and applied at the start of the next process call (or when
+                    // processing stops). The held value is also what `getParamNormalized()`
+                    // reports until then: Cubase 15 and Nuendo read the controller value back
+                    // during `endEdit()` and send it to the processor after the edit, so reporting
+                    // the old value would undo the edit. It is held before `performEdit()` because
+                    // a host may read the value back from within that call. This also covers hosts
+                    // that never echo the edit, like REAPER when it bypasses the plugin.
+                    if self.inner.is_processing.load(Ordering::SeqCst) {
+                        self.inner.hold_edit(*hash, normalized);
+                    } else {
+                        // An older held value must not be applied over this edit later
+                        self.inner.clear_held_edit(*hash);
                         self.inner.set_normalized_value_by_hash(
                             *hash,
                             normalized,
@@ -227,5 +284,9 @@ impl<P: Vst3Plugin> GuiContext for WrapperGuiContext<P> {
 
     fn set_state(&self, state: PluginState) {
         self.inner.set_state_object_from_gui(state)
+    }
+
+    fn notify_param_values_changed(&self) {
+        self.inner.notify_host_param_values_changed();
     }
 }
