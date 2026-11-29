@@ -129,6 +129,17 @@ pub trait ProcessContext<P: Plugin> {
     /// The implementing function still needs to check if `param` actually exists. This function is
     /// mostly marked as unsafe for API reasons.
     unsafe fn raw_end_set_parameter(&self, param: ParamPtr);
+
+    /// Tell the host and the plugin's editor that parameter values changed, after the plugin set
+    /// several of them itself (e.g. a preset recall writing each value with
+    /// [`ParamPtr::set_normalized_value()`] and [`ParamPtr::update_smoother()`] in one block). On
+    /// VST3 this is `restartComponent(kParamValuesChanged)`, on CLAP a parameter values rescan;
+    /// unlike [`GuiContext::set_state()`][crate::prelude::GuiContext::set_state()] the plugin is not
+    /// re-initialised or reset. Only schedules main-thread tasks on the wrapper's bounded queue, so
+    /// it does not allocate. The host doesn't record automation for these changes: for a few
+    /// values a user changes, use the begin/set/end calls instead. A no-op in the standalone
+    /// wrapper (no host to tell).
+    fn notify_param_values_changed(&self) {}
 }
 
 /// Information about the plugin's transport. Depending on the plugin API and the host not all

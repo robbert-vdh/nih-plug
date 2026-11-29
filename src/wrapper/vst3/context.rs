@@ -163,6 +163,10 @@ impl<P: Vst3Plugin> ProcessContext<P> for WrapperProcessContext<'_, P> {
             None => nih_debug_assert_failure!("Unknown parameter: {:?}", param),
         }
     }
+
+    fn notify_param_values_changed(&self) {
+        self.inner.notify_host_param_values_changed();
+    }
 }
 
 impl<P: Vst3Plugin> GuiContext for WrapperGuiContext<P> {
@@ -280,5 +284,9 @@ impl<P: Vst3Plugin> GuiContext for WrapperGuiContext<P> {
 
     fn set_state(&self, state: PluginState) {
         self.inner.set_state_object_from_gui(state)
+    }
+
+    fn notify_param_values_changed(&self) {
+        self.inner.notify_host_param_values_changed();
     }
 }

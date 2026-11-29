@@ -453,6 +453,10 @@ impl<P: Vst3Plugin> IComponent for Wrapper<P> {
             Some(mut state) => {
                 if self.inner.set_state_inner(&mut state) {
                     nih_trace!("Loaded state ({} bytes)", read_buffer.len());
+
+                    // Hosts otherwise keep showing the values from before the load (e.g. Ableton;
+                    // from glittercowboy/nih-plug fe4ad2b2)
+                    self.inner.notify_host_param_values_changed();
                     kResultOk
                 } else {
                     kResultFalse

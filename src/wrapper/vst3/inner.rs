@@ -563,6 +563,12 @@ impl<P: Vst3Plugin> WrapperInner<P> {
         normalized_value: f32,
         sample_rate: Option<f32>,
     ) -> tresult {
+        // A NaN or infinity from the host would reach the parameter and its smoother
+        // (BillyDM/nih-plug 0899f500)
+        if !normalized_value.is_finite() {
+            return kInvalidArgument;
+        }
+
         match self.param_by_hash.get(&hash) {
             Some(param_ptr) => {
                 if unsafe { param_ptr.set_normalized_value(normalized_value) } {
@@ -643,6 +649,17 @@ impl<P: Vst3Plugin> WrapperInner<P> {
                 .schedule_gui(Task::TriggerRestart(
                     RestartFlags::kParamValuesChanged as i32,
                 ));
+        nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
+    }
+
+    /// The plugin set parameter values itself: tell its editor and the host
+    /// (`kParamValuesChanged`), without the state restore's re-initialise. Callable from any
+    /// thread; doesn't allocate.
+    pub fn notify_host_param_values_changed(&self) {
+        let task_posted = self.schedule_gui(Task::ParameterValuesChanged)
+            && self.schedule_gui(Task::TriggerRestart(
+                RestartFlags::kParamValuesChanged as i32,
+            ));
         nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
     }
 

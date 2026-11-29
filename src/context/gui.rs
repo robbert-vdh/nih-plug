@@ -63,6 +63,17 @@ pub trait GuiContext: Send + Sync + 'static {
     /// host. If the plugin is currently processing audio, then the parameter values will be
     /// restored at the end of the current processing cycle.
     fn set_state(&self, state: PluginState);
+
+    /// Tell the host and the plugin's editor that parameter values changed, after the plugin set
+    /// several of them itself (e.g. a preset recall writing each value with
+    /// [`ParamPtr::set_normalized_value()`] and [`ParamPtr::update_smoother()`] in one block). On
+    /// VST3 this is `restartComponent(kParamValuesChanged)`, on CLAP a parameter values rescan;
+    /// unlike [`set_state()`][Self::set_state()] the plugin is not
+    /// re-initialised or reset. Only schedules main-thread tasks on the wrapper's bounded queue, so
+    /// it does not allocate. The host doesn't record automation for these changes: for a few
+    /// values a user changes, use the begin/set/end calls instead. A no-op in the standalone
+    /// wrapper (no host to tell).
+    fn notify_param_values_changed(&self) {}
 }
 
 /// An way to run background tasks from the plugin's GUI, equivalent to the

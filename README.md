@@ -4,6 +4,8 @@
 [![Tests](https://github.com/robbert-vdh/nih-plug/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/robbert-vdh/nih-plug/actions/workflows/test.yml?query=branch%3Amaster)
 [![Docs](https://github.com/robbert-vdh/nih-plug/actions/workflows/docs.yml/badge.svg?branch=master)](https://nih-plug.robbertvanderhelm.nl/)
 
+**NOTE: `NIH-plug` the plugin framework is currently in maintenance mode. If you are interested in the framework rather than the plugin, please check out [this community fork](https://codeberg.org/BillyDM/nih-plug) instead.**
+
 NIH-plug is an API-agnostic audio plugin framework written in Rust, as well as a
 small collection of plugins. The idea is to have a stateful yet simple plugin
 API that gets rid of as much unnecessary ceremony wherever possible, while also
@@ -28,13 +30,11 @@ quickly get started with NIH-plug.
 ## Plugins
 
 Check each plugin's readme file for more details on what the plugin actually
-does. You can download the development binaries for Linux, Windows and macOS
-from the [automated
-builds](https://github.com/robbert-vdh/nih-plug/actions/workflows/build.yml?query=branch%3Amaster)
-page. Or if you're not signed in on GitHub, then you can also find the latest
-nightly build
-[here](https://nightly.link/robbert-vdh/nih-plug/workflows/build/master). You
-may need to [disable Gatekeeper](https://disable-gatekeeper.github.io/) on macOS to be able to use
+does. You can download the latest development binaries for Linux, Windows and
+macOS from the [Latest
+builds](https://github.com/robbert-vdh/nih-plug/releases/tag/latest-builds)
+page. You may need to [disable
+Gatekeeper](https://disable-gatekeeper.github.io/) on macOS to be able to use
 the plugins.
 
 Scroll down for more information on the underlying plugin framework.
