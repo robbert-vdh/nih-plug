@@ -667,8 +667,10 @@ impl<P: Vst3Plugin> IEditController for Wrapper<P> {
 
     unsafe fn set_param_normalized(&self, id: u32, value: f64) -> tresult {
         // If the plugin is currently processing audio, then this parameter change will also be sent
-        // to the process function
-        if self.inner.is_processing.load(Ordering::SeqCst) {
+        // to the process function. Hosts like REAPER can keep the plugin in the processing state
+        // without calling `process()`, in which case the change must be applied here or it would
+        // be lost.
+        if self.inner.is_receiving_process_calls() {
             return kResultOk;
         }
 
@@ -901,6 +903,9 @@ impl<P: Vst3Plugin> IAudioProcessor for Wrapper<P> {
         // Always reset the processing status when the plugin gets activated or deactivated
         self.inner.last_process_status.store(ProcessStatus::Normal);
         self.inner.is_processing.store(state, Ordering::SeqCst);
+        if state {
+            self.inner.mark_process_call();
+        }
 
         // This function is also used to reset buffers on the plugin, so we should do the same
         // thing. We don't call `reset()` in `setup_processing()` for that same reason.
@@ -932,6 +937,7 @@ impl<P: Vst3Plugin> IAudioProcessor for Wrapper<P> {
     #[allow(clippy::mut_range_bound)]
     unsafe fn process(&self, data: *mut vst3_sys::vst::ProcessData) -> tresult {
         check_null_ptr!(data);
+        self.inner.mark_process_call();
 
         // Panic on allocations if the `assert_process_allocs` feature has been enabled, and make
         // sure that FTZ is set up correctly
