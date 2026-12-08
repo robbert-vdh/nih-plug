@@ -3,9 +3,9 @@ use crossbeam::atomic::AtomicCell;
 use crossbeam::channel::{self, SendTimeoutError};
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use vst3_sys::base::{kInvalidArgument, kResultOk, tresult};
 use vst3_sys::vst::{IComponentHandler, RestartFlags};
 
@@ -23,6 +23,12 @@ use crate::util::permit_alloc;
 use crate::wrapper::state::{self, PluginState};
 use crate::wrapper::util::buffer_management::BufferManager;
 use crate::wrapper::util::{hash_param_id, process_wrapper};
+
+/// How long the host may go without calling `process()` while processing is enabled before
+/// parameter changes are applied directly instead of through `process()`. This is well above the
+/// interval between two `process()` calls for any realistic buffer size (16384 samples at 44.1 kHz
+/// is 372 ms), so this never triggers while the host is actually processing audio.
+const PROCESS_CALL_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// The actual wrapper bits. We need this as an `Arc<T>` so we can safely use our event loop API.
 /// Since we can't combine that with VST3's interior reference counting this just has to be moved to
@@ -61,8 +67,17 @@ pub(crate) struct WrapperInner<P: Vst3Plugin> {
     pub event_loop: AtomicRefCell<Option<OsEventLoop<Task<P>, Self>>>,
 
     /// Whether the plugin is currently processing audio. In other words, the last state
-    /// `IAudioProcessor::setActive()` has been called with.
+    /// `IAudioProcessor::setActive()` has been called with. Use [`Self::is_receiving_process_calls()`]
+    /// to decide whether a parameter change will reach the plugin through `process()`.
     pub is_processing: AtomicBool,
+    /// The reference point for [`Self::last_process_call_ms`].
+    process_clock_origin: Instant,
+    /// When `IAudioProcessor::process()` was last called, or when processing was last enabled, in
+    /// milliseconds since [`Self::process_clock_origin`]. Some hosts keep the plugin in the
+    /// processing state but stop calling `process()`: REAPER does this when the plugin is bypassed
+    /// and, on some setups, while the transport is stopped. Parameter changes that would otherwise
+    /// wait for the next `process()` call are then lost.
+    last_process_call_ms: AtomicU64,
     /// The current audio IO layout. Modified through `IAudioProcessor::setBusArrangements()` after
     /// matching the proposed bus arrangement to one of the supported ones. The plugin's first audio
     /// IO layout is chosen as the default. Because of the way VST3 works it's not possible to
@@ -288,6 +303,8 @@ impl<P: Vst3Plugin> WrapperInner<P> {
             event_loop: AtomicRefCell::new(None),
 
             is_processing: AtomicBool::new(false),
+            process_clock_origin: Instant::now(),
+            last_process_call_ms: AtomicU64::new(0),
             // Some hosts, like the current version of Bitwig and Ardour at the time of writing,
             // will try using the plugin's default not yet initialized bus arrangement. Because of
             // that, we'll always initialize this configuration even before the host requests a
@@ -480,7 +497,7 @@ impl<P: Vst3Plugin> WrapperInner<P> {
         // Use a loop and timeouts to handle the super rare edge case when this function gets called
         // between a process call and the host disabling the plugin
         loop {
-            if self.is_processing.load(Ordering::SeqCst) {
+            if self.is_receiving_process_calls() {
                 // If the plugin is currently processing audio, then we'll perform the restore
                 // operation at the end of the audio call. This involves sending the state to the
                 // audio thread, having the audio thread handle the state restore at the very end of
@@ -524,6 +541,29 @@ impl<P: Vst3Plugin> WrapperInner<P> {
                     RestartFlags::kParamValuesChanged as i32,
                 ));
         nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
+    }
+
+    /// Record that the host called `process()`, or that it just enabled processing. Called from the
+    /// audio thread: this does not allocate or block.
+    pub fn mark_process_call(&self) {
+        let now_ms = self.process_clock_origin.elapsed().as_millis() as u64;
+        self.last_process_call_ms.store(now_ms, Ordering::Relaxed);
+    }
+
+    /// Whether a parameter change sent by the host or the GUI will reach the plugin through the
+    /// next `process()` call. This is the case when processing is enabled and the host has called
+    /// `process()` recently. Some hosts, REAPER for instance, keep processing enabled but stop
+    /// calling `process()` (bypassed plugin, stopped transport with the audio device closed). After
+    /// [`PROCESS_CALL_TIMEOUT`] without a `process()` call, changes are applied directly instead,
+    /// as they would be when processing is disabled.
+    pub fn is_receiving_process_calls(&self) -> bool {
+        if !self.is_processing.load(Ordering::SeqCst) {
+            return false;
+        }
+
+        let now_ms = self.process_clock_origin.elapsed().as_millis() as u64;
+        let last_ms = self.last_process_call_ms.load(Ordering::Relaxed);
+        now_ms.saturating_sub(last_ms) < PROCESS_CALL_TIMEOUT.as_millis() as u64
     }
 
     pub fn set_latency_samples(&self, samples: u32) {
