@@ -196,9 +196,14 @@ impl Default for SoftVacuumParams {
                 oversampling_times.to_string()
             }))
             .with_string_to_value(Arc::new(|string| {
-                let oversampling_times: usize = string.parse().ok()?;
-
-                Some(oversampling_times_to_factor(oversampling_times) as i32)
+                // The host may pass the displayed value including the unit, e.g. "4x".
+                let times: usize = string
+                    .strip_suffix('x')
+                    .unwrap_or(string)
+                    .trim_end()
+                    .parse()
+                    .ok()?;
+                Some(times.checked_ilog2()? as i32)
             })),
         }
     }
@@ -394,10 +399,6 @@ const fn oversampling_factor_to_times(factor: usize) -> usize {
     2usize.pow(factor as u32)
 }
 
-const fn oversampling_times_to_factor(times: usize) -> usize {
-    times.ilog2() as usize
-}
-
 impl ClapPlugin for SoftVacuum {
     const CLAP_ID: &'static str = "nl.robbertvanderhelm.soft-vacuum";
     const CLAP_DESCRIPTION: Option<&'static str> =
@@ -420,3 +421,36 @@ impl Vst3Plugin for SoftVacuum {
 
 nih_export_clap!(SoftVacuum);
 nih_export_vst3!(SoftVacuum);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversampling_round_trips_with_and_without_the_unit() {
+        let params = SoftVacuumParams::default();
+        let param = &params.oversampling_factor;
+        for factor in 0..=MAX_OVERSAMPLING_FACTOR {
+            let value = param.preview_normalized(factor as i32);
+            for include_unit in [true, false] {
+                let text = param.normalized_value_to_string(value, include_unit);
+                assert_eq!(
+                    param.string_to_normalized_value(&text),
+                    Some(value),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_oversampling_values_are_rejected() {
+        let params = SoftVacuumParams::default();
+        for text in ["0", "0x", "x", "2xx", ""] {
+            assert_eq!(
+                params.oversampling_factor.string_to_normalized_value(text),
+                None
+            );
+        }
+    }
+}
