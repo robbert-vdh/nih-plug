@@ -125,6 +125,8 @@ pub struct Wrapper<P: ClapPlugin> {
     /// APIs only deal in logical pixels.
     editor_scaling_factor: AtomicF32,
 
+    /// A plugin stays active between stop_processing() and the next start_processing().
+    is_active: AtomicBool,
     is_processing: AtomicBool,
     /// The current IO configuration, modified through the `clap_plugin_audio_ports_config`
     /// extension. Initialized to the plugin's first audio IO configuration.
@@ -145,8 +147,9 @@ pub struct Wrapper<P: ClapPlugin> {
     output_events: AtomicRefCell<VecDeque<PluginNoteEvent<P>>>,
     /// The last process status returned by the plugin. This is used for tail handling.
     last_process_status: AtomicCell<ProcessStatus>,
-    /// The current latency in samples, as set by the plugin through the [`ProcessContext`]. Uses
-    /// the latency extension.
+    /// The plugin's latest request, including changes that need a restart.
+    requested_latency: AtomicU32,
+    /// Latency reported to the host. CLAP only allows it to change during activation.
     pub current_latency: AtomicU32,
     /// A data structure that helps manage and create buffers for all of the plugin's inputs and
     /// outputs based on channel pointers provided by the host.
@@ -389,22 +392,19 @@ impl<P: ClapPlugin> MainThreadExecutor<Task<P>> for Wrapper<P> {
                     }
                 }
             }
-            Task::LatencyChanged => match &*self.host_latency.borrow() {
-                Some(host_latency) => {
-                    nih_debug_assert!(is_gui_thread);
+            Task::LatencyChanged => {
+                nih_debug_assert!(is_gui_thread);
 
-                    // XXX: The CLAP docs mention that you should request a restart if this happens
-                    //      while the plugin is activated (which is not entirely the same thing as
-                    //      is processing, but we'll treat it as the same thing). In practice just
-                    //      calling the latency changed function also seems to work just fine.
-                    if self.is_processing.load(Ordering::SeqCst) {
-                        unsafe_clap_call! { &*self.host_callback=>request_restart(&*self.host_callback) };
-                    } else {
-                        unsafe_clap_call! { host_latency=>changed(&*self.host_callback) };
-                    }
+                // A queued request may arrive after deactivation or after a new activation
+                // has already applied the requested latency.
+                if self.is_active.load(Ordering::SeqCst)
+                    && self.requested_latency.load(Ordering::SeqCst)
+                        != self.current_latency.load(Ordering::SeqCst)
+                    && self.host_latency.borrow().is_some()
+                {
+                    unsafe_clap_call! { &*self.host_callback=>request_restart(&*self.host_callback) };
                 }
-                None => nih_debug_assert_failure!("Host does not support the latency extension"),
-            },
+            }
             Task::VoiceInfoChanged => match &*self.host_voice_info.borrow() {
                 Some(host_voice_info) => {
                     nih_debug_assert!(is_gui_thread);
@@ -543,6 +543,7 @@ impl<P: ClapPlugin> Wrapper<P> {
             editor_handle: Mutex::new(None),
             editor_scaling_factor: AtomicF32::new(1.0),
 
+            is_active: AtomicBool::new(false),
             is_processing: AtomicBool::new(false),
             current_audio_io_layout: AtomicCell::new(
                 P::AUDIO_IO_LAYOUTS.first().copied().unwrap_or_default(),
@@ -552,6 +553,7 @@ impl<P: ClapPlugin> Wrapper<P> {
             input_events: AtomicRefCell::new(VecDeque::with_capacity(512)),
             output_events: AtomicRefCell::new(VecDeque::with_capacity(512)),
             last_process_status: AtomicCell::new(ProcessStatus::Normal),
+            requested_latency: AtomicU32::new(0),
             current_latency: AtomicU32::new(0),
             // This is initialized just before calling `Plugin::initialize()` so that during the
             // process call buffers can be initialized without any allocations
@@ -1735,11 +1737,8 @@ impl<P: ClapPlugin> Wrapper<P> {
     }
 
     pub fn set_latency_samples(&self, samples: u32) {
-        // Only make a callback if it's actually needed
-        // XXX: For CLAP we could move this handling to the Plugin struct, but it may be worthwhile
-        //      to keep doing it this way to stay consistent with VST3.
-        let old_latency = self.current_latency.swap(samples, Ordering::SeqCst);
-        if old_latency != samples {
+        let old_latency = self.requested_latency.swap(samples, Ordering::SeqCst);
+        if old_latency != samples && self.is_active.load(Ordering::SeqCst) {
             let task_posted = self.schedule_gui(Task::LatencyChanged);
             nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
         }
@@ -1904,8 +1903,22 @@ impl<P: ClapPlugin> Wrapper<P> {
             // Also store this for later, so we can reinitialize the plugin after restoring state
             wrapper.current_buffer_config.store(Some(buffer_config));
 
+            // Dropping the context delivers the last request made by initialize(). Publish it
+            // here even if the plugin requested the same value before the host restarted it.
+            drop(plugin);
+            drop(init_context);
+            let latency = wrapper.requested_latency.load(Ordering::SeqCst);
+            if wrapper.current_latency.swap(latency, Ordering::SeqCst) != latency {
+                if let Some(host_latency) = &*wrapper.host_latency.borrow() {
+                    unsafe_clap_call! { host_latency=>changed(&*wrapper.host_callback) };
+                }
+            }
+            wrapper.is_active.store(true, Ordering::SeqCst);
+
             true
         } else {
+            // A failed initialization must not leave a request for the next activation.
+            init_context.pending_requests = Default::default();
             false
         }
     }
@@ -1914,6 +1927,7 @@ impl<P: ClapPlugin> Wrapper<P> {
         check_null_ptr!((), plugin, (*plugin).plugin_data);
         let wrapper = &*((*plugin).plugin_data as *const Self);
 
+        wrapper.is_active.store(false, Ordering::SeqCst);
         wrapper.plugin.lock().deactivate();
     }
 
