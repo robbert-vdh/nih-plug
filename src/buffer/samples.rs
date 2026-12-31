@@ -169,7 +169,7 @@ impl<'slice, 'sample> ChannelSamples<'slice, 'sample> {
     #[cfg(feature = "simd")]
     #[inline]
     pub fn to_simd<const LANES: usize>(&self) -> Simd<f32, LANES> {
-        let used_lanes = self.len().max(LANES);
+        let used_lanes = self.len().min(LANES);
         let mut values = [0.0; LANES];
         for (channel_idx, value) in values.iter_mut().enumerate().take(used_lanes) {
             *value = unsafe {
@@ -207,7 +207,7 @@ impl<'slice, 'sample> ChannelSamples<'slice, 'sample> {
     #[allow(clippy::wrong_self_convention)]
     #[inline]
     pub fn from_simd<const LANES: usize>(&mut self, vector: Simd<f32, LANES>) {
-        let used_lanes = self.len().max(LANES);
+        let used_lanes = self.len().min(LANES);
         let values = vector.to_array();
         for (channel_idx, value) in values.into_iter().enumerate().take(used_lanes) {
             *unsafe {

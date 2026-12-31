@@ -68,7 +68,9 @@ impl<'slice, 'sample> Iterator for BlocksIter<'slice, 'sample> {
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         let buffer_len = unsafe { (*self.buffers).first().map(|b| b.len()).unwrap_or(0) };
-        let remaining = (buffer_len as f32 / self.max_block_size as f32).ceil() as usize;
+        let remaining = buffer_len
+            .saturating_sub(self.current_block_start)
+            .div_ceil(self.max_block_size);
 
         (remaining, Some(remaining))
     }
@@ -227,11 +229,11 @@ impl<'slice, 'sample> Block<'slice, 'sample> {
         &self,
         sample_index: usize,
     ) -> Option<Simd<f32, LANES>> {
-        if sample_index > self.samples() {
+        if sample_index >= self.samples() {
             return None;
         }
 
-        let used_lanes = self.samples().max(LANES);
+        let used_lanes = self.channels().min(LANES);
         let mut values = [0.0; LANES];
         for (channel_idx, value) in values.iter_mut().enumerate().take(used_lanes) {
             *value = unsafe {
@@ -249,7 +251,7 @@ impl<'slice, 'sample> Block<'slice, 'sample> {
     ///
     /// # Safety
     ///
-    /// Undefined behavior if `LANES > block.len()` or if `sample_index > block.len()`.
+    /// Undefined behavior if `LANES > block.channels()` or if `sample_index >= block.samples()`.
     #[cfg(feature = "simd")]
     #[inline]
     pub unsafe fn to_channel_simd_unchecked<const LANES: usize>(
@@ -279,11 +281,11 @@ impl<'slice, 'sample> Block<'slice, 'sample> {
         sample_index: usize,
         vector: Simd<f32, LANES>,
     ) -> bool {
-        if sample_index > self.samples() {
+        if sample_index >= self.samples() {
             return false;
         }
 
-        let used_lanes = self.samples().max(LANES);
+        let used_lanes = self.channels().min(LANES);
         let values = vector.to_array();
         for (channel_idx, value) in values.into_iter().enumerate().take(used_lanes) {
             *unsafe {
@@ -302,7 +304,7 @@ impl<'slice, 'sample> Block<'slice, 'sample> {
     ///
     /// # Safety
     ///
-    /// Undefined behavior if `LANES > block.len()` or if `sample_index > block.len()`.
+    /// Undefined behavior if `LANES > block.channels()` or if `sample_index >= block.samples()`.
     #[cfg(feature = "simd")]
     #[allow(clippy::wrong_self_convention)]
     #[inline]

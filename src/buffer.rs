@@ -198,4 +198,135 @@ mod miri {
             assert_eq!(real_buffers[0][i], 0.0);
         }
     }
+
+    #[test]
+    fn remaining_blocks() {
+        let mut real_buffer = vec![0.0; 12];
+        let mut buffer = Buffer::default();
+        unsafe { buffer.set_slices(12, |output_slices| *output_slices = vec![&mut real_buffer]) };
+
+        let mut blocks = buffer.iter_blocks(5);
+        for remaining in (0..3).rev() {
+            assert_eq!(blocks.len(), remaining + 1);
+            assert!(blocks.next().is_some());
+        }
+        assert_eq!(blocks.len(), 0);
+        assert!(blocks.next().is_none());
+    }
+}
+
+#[cfg(all(any(miri, test), feature = "simd"))]
+mod simd {
+    use std::simd::Simd;
+
+    use super::*;
+
+    const SAMPLES: usize = 12;
+
+    /// Runs `f` on a stereo buffer that contains `1.0, 2.0, ...` in the first channel and `-1.0,
+    /// -2.0, ...` in the second one, and returns the channel data.
+    fn process_stereo(f: impl FnOnce(&mut Buffer)) -> [Vec<f32>; 2] {
+        let mut left: Vec<f32> = (1..=SAMPLES).map(|x| x as f32).collect();
+        let mut right: Vec<f32> = left.iter().map(|x| -x).collect();
+        let mut buffer = Buffer::default();
+        unsafe {
+            buffer.set_slices(SAMPLES, |output_slices| {
+                *output_slices = vec![&mut left, &mut right];
+            })
+        };
+        f(&mut buffer);
+
+        [left, right]
+    }
+
+    #[test]
+    fn channel_samples_with_more_lanes_than_channels() {
+        let [left, right] = process_stereo(|buffer| {
+            for (sample_idx, mut samples) in buffer.iter_samples().enumerate() {
+                let expected = (sample_idx + 1) as f32;
+                let vector: Simd<f32, 4> = samples.to_simd();
+                assert_eq!(vector.to_array(), [expected, -expected, 0.0, 0.0]);
+
+                samples.from_simd(vector + Simd::splat(100.0));
+            }
+        });
+
+        for sample_idx in 0..SAMPLES {
+            assert_eq!(left[sample_idx], 101.0 + sample_idx as f32);
+            assert_eq!(right[sample_idx], 99.0 - sample_idx as f32);
+        }
+    }
+
+    #[test]
+    fn channel_samples_with_fewer_lanes_than_channels() {
+        let [left, right] = process_stereo(|buffer| {
+            for (sample_idx, mut samples) in buffer.iter_samples().enumerate() {
+                let vector: Simd<f32, 1> = samples.to_simd();
+                assert_eq!(vector.to_array(), [(sample_idx + 1) as f32]);
+
+                samples.from_simd(vector + Simd::splat(100.0));
+            }
+        });
+
+        for sample_idx in 0..SAMPLES {
+            assert_eq!(left[sample_idx], 101.0 + sample_idx as f32);
+            assert_eq!(right[sample_idx], -1.0 - sample_idx as f32);
+        }
+    }
+
+    #[test]
+    fn blocks_with_more_lanes_than_channels() {
+        let [left, right] = process_stereo(|buffer| {
+            // The last block has fewer samples than the others, and than there are lanes
+            for (block_start, mut block) in buffer.iter_blocks(5) {
+                for sample_idx in 0..block.samples() {
+                    let expected = (block_start + sample_idx + 1) as f32;
+                    let vector: Simd<f32, 4> = block.to_channel_simd(sample_idx).unwrap();
+                    assert_eq!(vector.to_array(), [expected, -expected, 0.0, 0.0]);
+
+                    assert!(block.from_channel_simd(sample_idx, vector + Simd::splat(100.0)));
+                }
+            }
+        });
+
+        for sample_idx in 0..SAMPLES {
+            assert_eq!(left[sample_idx], 101.0 + sample_idx as f32);
+            assert_eq!(right[sample_idx], 99.0 - sample_idx as f32);
+        }
+    }
+
+    #[test]
+    fn blocks_with_fewer_lanes_than_channels() {
+        let [left, right] = process_stereo(|buffer| {
+            for (block_start, mut block) in buffer.iter_blocks(5) {
+                for sample_idx in 0..block.samples() {
+                    let vector: Simd<f32, 1> = block.to_channel_simd(sample_idx).unwrap();
+                    assert_eq!(vector.to_array(), [(block_start + sample_idx + 1) as f32]);
+
+                    assert!(block.from_channel_simd(sample_idx, vector + Simd::splat(100.0)));
+                }
+            }
+        });
+
+        for sample_idx in 0..SAMPLES {
+            assert_eq!(left[sample_idx], 101.0 + sample_idx as f32);
+            assert_eq!(right[sample_idx], -1.0 - sample_idx as f32);
+        }
+    }
+
+    #[test]
+    fn blocks_with_an_out_of_bounds_sample() {
+        let [left, right] = process_stereo(|buffer| {
+            for (_, mut block) in buffer.iter_blocks(5) {
+                let samples = block.samples();
+                assert_eq!(block.to_channel_simd::<2>(samples), None);
+                assert!(!block.from_channel_simd(samples, Simd::from_array([0.0; 2])));
+            }
+        });
+
+        for sample_idx in 0..SAMPLES {
+            assert_eq!(left[sample_idx], 1.0 + sample_idx as f32);
+            assert_eq!(right[sample_idx], -1.0 - sample_idx as f32);
+        }
+    }
 }
