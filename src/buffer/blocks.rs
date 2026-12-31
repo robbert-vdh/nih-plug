@@ -68,7 +68,9 @@ impl<'slice, 'sample> Iterator for BlocksIter<'slice, 'sample> {
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         let buffer_len = unsafe { (*self.buffers).first().map(|b| b.len()).unwrap_or(0) };
-        let remaining = (buffer_len as f32 / self.max_block_size as f32).ceil() as usize;
+        let remaining = buffer_len
+            .saturating_sub(self.current_block_start)
+            .div_ceil(self.max_block_size);
 
         (remaining, Some(remaining))
     }

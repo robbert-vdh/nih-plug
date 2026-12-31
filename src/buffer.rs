@@ -198,6 +198,21 @@ mod miri {
             assert_eq!(real_buffers[0][i], 0.0);
         }
     }
+
+    #[test]
+    fn remaining_blocks() {
+        let mut real_buffer = vec![0.0; 12];
+        let mut buffer = Buffer::default();
+        unsafe { buffer.set_slices(12, |output_slices| *output_slices = vec![&mut real_buffer]) };
+
+        let mut blocks = buffer.iter_blocks(5);
+        for remaining in (0..3).rev() {
+            assert_eq!(blocks.len(), remaining + 1);
+            assert!(blocks.next().is_some());
+        }
+        assert_eq!(blocks.len(), 0);
+        assert!(blocks.next().is_none());
+    }
 }
 
 #[cfg(all(any(miri, test), feature = "simd"))]
